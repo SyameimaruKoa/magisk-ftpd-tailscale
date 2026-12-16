@@ -4,7 +4,7 @@ Androidのroot権限で動くBusyBox FTPサーバー。従来の`service.d`方�
 
 従来のスクリプトは互換性・移行確認用にリポジトリへ残していますが、**新規導入・更新はモジュールZIPをCLIでインストール**してください。
 
-旧スクリプトはAndroid 9 / 15（C330 / SC-52B）で動作確認済み。**新しいモジュールのMagisk・KernelSU・APatch実機動作は未検証**です。
+旧スクリプトはAndroid 9 / 15（C330 / SC-52B）で動作確認済み。モジュール版はMagisk＋Android 15（SC-52B、TailscaleはTailSocks rootモード）で実機確認済みです。KernelSU・APatchでの実機動作は未検証です。
 
 ## 動作・仕様
 
@@ -27,11 +27,15 @@ FTPは暗号化されないプロトコルです。Tailscaleモードでは、VP
 ## 必要なもの
 
 - [Magisk](https://github.com/topjohnwu/Magisk)、[KernelSU](https://github.com/tiann/KernelSU)、[APatch](https://github.com/bmax121/APatch) のいずれか
-- Tailscaleモードでは、起動済みのTailscaleデーモンおよび使用可能な`tailscale`コマンドまたは`tailscale0`インターフェース
-- Tailscaleモードでは`/dev/net/tun`（無い場合は後述の修復オプション）
 - rootシェル（`su`）
+- Tailscaleモードでは、別途導入したTailscale本体がカーネル上の`tailscale0`インターフェースを持ち、`tailscale ip -4`が使えること（コマンドが使えなくても`tailscale0`からIPv4を取得します）。対応する形態は次の2つです。
+  - [Magisk-Tailscaled](https://github.com/anasfanani/magisk-tailscaled)などのモジュール版tailscaled
+  - [TailSocks](https://github.com/bropines/tailsocks)の**rootモード**（Magisk等へCLIラッパーを入れる形態。SC-52Bで確認済み）
+- TailSocksの通常のVPN（TUN）モードやSOCKS5プロキシモードでは`tailscale0`が無いため、Tailscaleモードでは待受できません。公式Tailscaleアプリも同様です。その場合はlocalhostモードを使ってください。
+- Tailscaleモードでは`/dev/net/tun`（無い場合は後述の修復オプション）
+- IPの出現・変更への自動追従には、Android標準の`/system/bin/ip`（iproute2）の`ip monitor address`を使います。使えない環境では60秒間隔の確認へ落とします。
 
-従来の[Magisk-Tailscaled](https://github.com/anasfanani/magisk-tailscaled)など、**Tailscale本体の導入は別途必要**です。FTPモジュールはTailscaleデーモンをインストールしません。KernelSU / APatchでは各環境で動作するTailscaleの用意が必要です。
+**Tailscale本体の導入は別途必要**です。FTPモジュールはTailscaleデーモンをインストールしません。KernelSU / APatchでは各環境で動作するTailscaleの用意が必要です。TailSocks rootモードのようにTailscaleが起動直後ではなく遅れて上がる形態でも、IPが現れるまで待機して自動で待受を始めます。
 
 ## 1. CLIでダウンロード・インストール・更新
 
