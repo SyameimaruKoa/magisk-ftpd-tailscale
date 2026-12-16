@@ -15,8 +15,8 @@ Androidのroot権限で動くBusyBox FTPサーバー。従来の`service.d`方�
 | `localhost`（任意） | `127.0.0.1:2121` | `/` | ADBポート転送向け。Tailscale不要 |
 
 - 従来のBusyBox `tcpsvd -vE` + `ftpd -w -A` を継続使用します。接続ごとのラッパーで21/2121番ポートの全FTPセッションを監視します。
-- Tailscaleモードでは `tailscale ip -4`、失敗時は`tailscale0`からIPv4を取得します。**5秒おきに最大12回**調べます。
-- IPが見つからない場合は起動を断念します。Tailscaleの再接続やIP変更を継続監視して自動再起動する機能は追加していません。FTPの一時停止→再開、または再起動で再試行します。
+- Tailscaleモードでは `tailscale ip -4`、失敗時は`tailscale0`からIPv4を取得します。監視プロセスが**5秒おき**に現在のIPと待受IPを比べます。
+- IPがまだ無い間は待機状態（説明欄・CLIに「待機中 (Tailscale IP待ち)」）で待ち続け、IPが現れたら自動で待受を始めます。TailSocks rootモードのようにTailscaleが遅れて上がる環境でも、起動直後の一定時間で諦めません。IPが変われば新しいIPで待受し直し、消えれば待受を止めて待機状態へ戻ります。
 - Magisk・KernelSU・APatchそれぞれに内蔵されたBusyBoxを自動検出します。追加のBusyBoxパッケージは不要です。
 - 起動・停止・ポート21/2121の生存状態をモジュールの説明欄およびCLIに表示します。KernelSUでは対応版なら`override.description`も更新します。管理アプリを開いたままの場合は一覧を再表示してください。
 - module管理アプリの有効・無効は通常のモジュール切替です。**アクションボタン**を押してから音量上でFTPを一時停止・再開、音量下でMediaScanを手動実行できます。FTP一時停止は再起動後も維持されます。
@@ -132,7 +132,7 @@ su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh --help'
 
 - `enable` / `disable` / アクションはFTP機能のみ切り替えます。管理アプリでモジュール全体を無効化している場合は、そちらの有効化・再起動が必要です。
 - FTP停止時には監視中の`tcpsvd`リスナーを停止します。すでに確立しているFTPセッションは終了まで残る場合があります。
-- Tailscale IP変更後の再待受は`disable`→`enable`で実行できます。これは従来の動作に自動追従を追加するものではありません。
+- Tailscale IPの出現・変更・消失には監視プロセスが自動追従します。再待受のために`disable`→`enable`は不要です。
 
 ### アクションボタンの操作
 
@@ -161,7 +161,7 @@ su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh scan'
 su -c 'sed -i "s/^MODE=.*/MODE=localhost/" /data/adb/modules/ftpd-tailscale/config.conf'
 ```
 
-モード変更後はFTPを`disable`→`enable`で再起動するか端末を再起動します。Tailscaleモードへ戻す場合は`MODE=tailscale`にしてください。
+モード変更は監視プロセスが数秒で検知して待受し直します。Tailscaleモードへ戻す場合は`MODE=tailscale`にしてください。
 
 接続するPCでADBポート転送:
 
