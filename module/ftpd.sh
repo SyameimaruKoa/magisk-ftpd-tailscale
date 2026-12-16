@@ -73,7 +73,9 @@ stop_servers() {
 }
 
 get_tail_ip() {
-    TAIL_IP=$(tailscale ip -4 2>/dev/null | $BBOX sed -n '1p')
+    # デーモン停止中にCLIが固まっても監視ループを止めない。
+    # TERMを無視するCLIでも確実に終わるようKILLで打ち切る（読み取り専用の問い合わせ）。
+    TAIL_IP=$($BBOX timeout -s KILL 3 tailscale ip -4 2>/dev/null | $BBOX sed -n '1p')
     if [ -z "$TAIL_IP" ]; then
         TAIL_IP=$($BBOX ip -4 addr show tailscale0 2>/dev/null | $BBOX grep 'inet ' | $BBOX awk '{print $2}' | $BBOX cut -d/ -f1 | $BBOX sed -n '1p')
     fi
@@ -90,21 +92,11 @@ start_servers() {
     if [ "$MODE" = localhost ]; then
         BIND_IP=127.0.0.1
     else
-        ATTEMPT=0
-        BIND_IP=''
-        while [ "$ATTEMPT" -lt 12 ]; do
-            if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ] || [ -f "$MODDIR/paused" ]; then
-                rm -f "$RUNDIR/starting"
-                return 1
-            fi
-            get_tail_ip
-            if [ -n "$TAIL_IP" ]; then
-                BIND_IP="$TAIL_IP"
-                break
-            fi
-            ATTEMPT=$((ATTEMPT + 1))
-            sleep 5
-        done
+        # IPがまだ無ければ待機状態で戻り、監視ループが定期的に再試行する。
+        # TailSocks rootモードのようにTailscaleが遅れて上がる環境でも、
+        # 起動直後の一定時間で諦めないための形。
+        get_tail_ip
+        BIND_IP="$TAIL_IP"
         if [ -z "$BIND_IP" ]; then
             touch "$RUNDIR/timeout"
             rm -f "$RUNDIR/starting"
@@ -126,6 +118,17 @@ start_servers() {
     rm -f "$RUNDIR/starting"
 }
 
+# 現在のモードで待受すべきIP。Tailscale IPが無ければ空。
+desired_bind_ip() {
+    get_mode
+    if [ "$MODE" = localhost ]; then
+        DESIRED_IP=127.0.0.1
+    else
+        get_tail_ip
+        DESIRED_IP="$TAIL_IP"
+    fi
+}
+
 get_status() {
     if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; then
         STATUS='無効 (モジュール管理画面)'
@@ -134,7 +137,7 @@ get_status() {
     elif [ -f "$RUNDIR/starting" ]; then
         STATUS='起動中 (Tailscale IP待機)'
     elif [ -f "$RUNDIR/timeout" ]; then
-        STATUS='停止中 (Tailscale IP取得タイムアウト)'
+        STATUS='待機中 (Tailscale IP待ち)'
     elif [ -f "$RUNDIR/bind.ip" ]; then
         get_mode
         if [ "$MODE" = localhost ]; then
@@ -201,6 +204,35 @@ ftp_sessions_active() {
     [ "$?" -ne 1 ]
 }
 
+# 現在のTailscale IP（またはlocalhost）と待受IPを比べ、違えば待受し直す。
+# IPが現れたら待受を始め、変わったら新しいIPで待受し直し、
+# 消えたら待受を止めて待機状態へ戻る。
+reconcile_bind() {
+    desired_bind_ip
+    CURRENT_IP=$(cat "$RUNDIR/bind.ip" 2>/dev/null)
+    if [ -z "$DESIRED_IP" ]; then
+        if [ -n "$CURRENT_IP" ]; then
+            stop_servers
+        fi
+        touch "$RUNDIR/timeout"
+    elif [ "$DESIRED_IP" != "$CURRENT_IP" ]; then
+        stop_servers
+        start_servers
+    fi
+}
+
+# tailscale0のアドレス変化をnetlinkイベントで受け、印だけ付ける。
+# 定期的にtailscale CLIを叩くポーリングはしない。
+start_ip_watcher() {
+    ip monitor address 2>/dev/null | while IFS= read -r LINE; do
+        case "$LINE" in
+            *tailscale0*) touch "$RUNDIR/ip-event" ;;
+        esac
+    done &
+    WATCHER_PID=$!
+    WATCHER_STARTED_TICK="$TICK"
+}
+
 monitor() {
     if ! find_busybox; then
         echo 'BusyBoxが見つかりません' >&2
@@ -210,7 +242,7 @@ monitor() {
     if monitor_alive; then
         return 0
     fi
-    echo "$" > "$PID_MONITOR"
+    echo "$$" > "$PID_MONITOR"
     if [ -f "$RUNDIR/scan.running" ]; then
         touch "$RUNDIR/scan.pending"
         rm -f "$RUNDIR/scan.running"
@@ -218,7 +250,20 @@ monitor() {
     LAST_ENABLED=0
     QUIET_SINCE=0
     NEXT_SCAN_RETRY=0
+    TICK=0
+    WATCHER_PID=''
+    WATCHER_STARTED_TICK=0
+    # ip monitorが使える環境ではイベント駆動のみ。使えない環境だけ
+    # 60秒間隔の確認へ落とす（監視プロセスが即死した場合も同様）。
+    if command -v ip >/dev/null 2>&1; then
+        IP_WATCH=1
+        start_ip_watcher
+    else
+        IP_WATCH=0
+    fi
+    touch "$RUNDIR/config.seen"
     while :; do
+        TICK=$((TICK + 1))
         if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ] || [ -f "$MODDIR/paused" ]; then
             if [ "$LAST_ENABLED" -eq 1 ]; then
                 stop_servers
@@ -226,12 +271,33 @@ monitor() {
             LAST_ENABLED=0
         elif [ "$LAST_ENABLED" -eq 0 ]; then
             LAST_ENABLED=1
+            rm -f "$RUNDIR/ip-event"
+            touch "$RUNDIR/config.seen"
             stop_servers
             if ! start_servers; then
                 if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ] || [ -f "$MODDIR/paused" ]; then
                     LAST_ENABLED=0
                 fi
             fi
+        elif [ "$IP_WATCH" -eq 1 ]; then
+            if ! kill -0 "$WATCHER_PID" 2>/dev/null; then
+                if [ $((TICK - WATCHER_STARTED_TICK)) -lt 3 ]; then
+                    # 起動直後に死ぬならip monitor非対応とみなす。
+                    IP_WATCH=0
+                else
+                    start_ip_watcher
+                    reconcile_bind
+                fi
+            elif [ -f "$RUNDIR/ip-event" ] || [ "$MODDIR/config.conf" -nt "$RUNDIR/config.seen" ]; then
+                # アドレス削除→追加のような連続イベントを1回にまとめる。
+                sleep 1
+                rm -f "$RUNDIR/ip-event"
+                touch "$RUNDIR/config.seen"
+                reconcile_bind
+            fi
+        elif [ $((TICK % 30)) -eq 0 ] || [ "$MODDIR/config.conf" -nt "$RUNDIR/config.seen" ]; then
+            touch "$RUNDIR/config.seen"
+            reconcile_bind
         fi
         # 全クライアントの切断後、10秒間セッションとTCP接続がゼロならスキャンする。
         if [ -f "$RUNDIR/scan.pending" ]; then
@@ -339,7 +405,7 @@ show_help() {
 
 設定:
     config.conf の MODE=tailscale または MODE=localhost
-    モード変更を反映するにはFTPをdisable→enableするか再起動する。
+    モード変更は監視プロセスが数秒で検知して待受し直す。
     モジュール管理画面の無効化は別途行い、再起動後も無効状態を保持する。
 HELP
 }
