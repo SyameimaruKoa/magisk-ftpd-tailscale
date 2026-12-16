@@ -204,6 +204,35 @@ ftp_sessions_active() {
     [ "$?" -ne 1 ]
 }
 
+# 現在のTailscale IP（またはlocalhost）と待受IPを比べ、違えば待受し直す。
+# IPが現れたら待受を始め、変わったら新しいIPで待受し直し、
+# 消えたら待受を止めて待機状態へ戻る。
+reconcile_bind() {
+    desired_bind_ip
+    CURRENT_IP=$(cat "$RUNDIR/bind.ip" 2>/dev/null)
+    if [ -z "$DESIRED_IP" ]; then
+        if [ -n "$CURRENT_IP" ]; then
+            stop_servers
+        fi
+        touch "$RUNDIR/timeout"
+    elif [ "$DESIRED_IP" != "$CURRENT_IP" ]; then
+        stop_servers
+        start_servers
+    fi
+}
+
+# tailscale0のアドレス変化をnetlinkイベントで受け、印だけ付ける。
+# 定期的にtailscale CLIを叩くポーリングはしない。
+start_ip_watcher() {
+    ip monitor address 2>/dev/null | while IFS= read -r LINE; do
+        case "$LINE" in
+            *tailscale0*) touch "$RUNDIR/ip-event" ;;
+        esac
+    done &
+    WATCHER_PID=$!
+    WATCHER_STARTED_TICK="$TICK"
+}
+
 monitor() {
     if ! find_busybox; then
         echo 'BusyBoxが見つかりません' >&2
@@ -219,10 +248,22 @@ monitor() {
         rm -f "$RUNDIR/scan.running"
     fi
     LAST_ENABLED=0
-    LAST_IP_CHECK=0
     QUIET_SINCE=0
     NEXT_SCAN_RETRY=0
+    TICK=0
+    WATCHER_PID=''
+    WATCHER_STARTED_TICK=0
+    # ip monitorが使える環境ではイベント駆動のみ。使えない環境だけ
+    # 60秒間隔の確認へ落とす（監視プロセスが即死した場合も同様）。
+    if command -v ip >/dev/null 2>&1; then
+        IP_WATCH=1
+        start_ip_watcher
+    else
+        IP_WATCH=0
+    fi
+    touch "$RUNDIR/config.seen"
     while :; do
+        TICK=$((TICK + 1))
         if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ] || [ -f "$MODDIR/paused" ]; then
             if [ "$LAST_ENABLED" -eq 1 ]; then
                 stop_servers
@@ -230,32 +271,33 @@ monitor() {
             LAST_ENABLED=0
         elif [ "$LAST_ENABLED" -eq 0 ]; then
             LAST_ENABLED=1
-            LAST_IP_CHECK=$(date +%s)
+            rm -f "$RUNDIR/ip-event"
+            touch "$RUNDIR/config.seen"
             stop_servers
             if ! start_servers; then
                 if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ] || [ -f "$MODDIR/paused" ]; then
                     LAST_ENABLED=0
                 fi
             fi
-        else
-            # Tailscale IPの出現・変更・消失を5秒おきに見る。
-            # IPが現れたら待受を始め、変わったら新しいIPで待受し直し、
-            # 消えたら待受を止めて待機状態へ戻る。
-            NOW=$(date +%s)
-            if [ $((NOW - LAST_IP_CHECK)) -ge 5 ]; then
-                LAST_IP_CHECK="$NOW"
-                desired_bind_ip
-                CURRENT_IP=$(cat "$RUNDIR/bind.ip" 2>/dev/null)
-                if [ -z "$DESIRED_IP" ]; then
-                    if [ -n "$CURRENT_IP" ]; then
-                        stop_servers
-                    fi
-                    touch "$RUNDIR/timeout"
-                elif [ "$DESIRED_IP" != "$CURRENT_IP" ]; then
-                    stop_servers
-                    start_servers
+        elif [ "$IP_WATCH" -eq 1 ]; then
+            if ! kill -0 "$WATCHER_PID" 2>/dev/null; then
+                if [ $((TICK - WATCHER_STARTED_TICK)) -lt 3 ]; then
+                    # 起動直後に死ぬならip monitor非対応とみなす。
+                    IP_WATCH=0
+                else
+                    start_ip_watcher
+                    reconcile_bind
                 fi
+            elif [ -f "$RUNDIR/ip-event" ] || [ "$MODDIR/config.conf" -nt "$RUNDIR/config.seen" ]; then
+                # アドレス削除→追加のような連続イベントを1回にまとめる。
+                sleep 1
+                rm -f "$RUNDIR/ip-event"
+                touch "$RUNDIR/config.seen"
+                reconcile_bind
             fi
+        elif [ $((TICK % 30)) -eq 0 ] || [ "$MODDIR/config.conf" -nt "$RUNDIR/config.seen" ]; then
+            touch "$RUNDIR/config.seen"
+            reconcile_bind
         fi
         # 全クライアントの切断後、10秒間セッションとTCP接続がゼロならスキャンする。
         if [ -f "$RUNDIR/scan.pending" ]; then

@@ -15,7 +15,7 @@ Androidのroot権限で動くBusyBox FTPサーバー。従来の`service.d`方�
 | `localhost`（任意） | `127.0.0.1:2121` | `/` | ADBポート転送向け。Tailscale不要 |
 
 - 従来のBusyBox `tcpsvd -vE` + `ftpd -w -A` を継続使用します。接続ごとのラッパーで21/2121番ポートの全FTPセッションを監視します。
-- Tailscaleモードでは `tailscale ip -4`、失敗時は`tailscale0`からIPv4を取得します。監視プロセスが**5秒おき**に現在のIPと待受IPを比べます。
+- Tailscaleモードでは `tailscale ip -4`、失敗時は`tailscale0`からIPv4を取得します。監視プロセスは `ip monitor address` のnetlinkイベントで `tailscale0` のアドレス変化を受け取った時だけ現在のIPと待受IPを比べます。定期ポーリングはしません（`ip monitor` が使えない環境でのみ60秒間隔の確認へ落とします）。
 - IPがまだ無い間は待機状態（説明欄・CLIに「待機中 (Tailscale IP待ち)」）で待ち続け、IPが現れたら自動で待受を始めます。TailSocks rootモードのようにTailscaleが遅れて上がる環境でも、起動直後の一定時間で諦めません。IPが変われば新しいIPで待受し直し、消えれば待受を止めて待機状態へ戻ります。
 - Magisk・KernelSU・APatchそれぞれに内蔵されたBusyBoxを自動検出します。追加のBusyBoxパッケージは不要です。
 - 起動・停止・ポート21/2121の生存状態をモジュールの説明欄およびCLIに表示します。KernelSUでは対応版なら`override.description`も更新します。管理アプリを開いたままの場合は一覧を再表示してください。
