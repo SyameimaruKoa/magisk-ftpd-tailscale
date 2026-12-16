@@ -1,43 +1,56 @@
 # FTPD Tailscale（Magisk / KernelSU / APatch）
 
-Androidのroot権限で動くBusyBox FTPサーバー。従来の`service.d`方式を、Magisk・KernelSU・APatch共通の管理可能なモジュールに移行しました。
+Androidのroot権限で動作するBusyBox製FTPサーバーモジュールです。Magisk・KernelSU・APatchの3つのroot管理方式に対応しており、Tailscaleネットワーク（`tailscale0`）または`localhost`上でFTPサーバーを提供します。
 
-従来のスクリプトは互換性・移行確認用にリポジトリへ残していますが、**新規導入・更新はモジュールZIPをCLIでインストール**してください。
+## 動作確認状況
 
-旧スクリプトはAndroid 9 / 15（C330 / SC-52B）で動作確認済み。**新しいモジュールのMagisk・KernelSU・APatch実機動作は未検証**です。
+| 版 | 確認済み環境 | 未検証環境 |
+| :--- | :--- | :--- |
+| モジュール版（現行） | Magisk + Android 15（SC-52B / TailSocks rootモード） | KernelSU / APatch |
+| 旧 `service.d` スクリプト | Android 9 / 15（C330 / SC-52B） | — |
 
-## 動作・仕様
+> **新規導入・更新について**
+> 旧スクリプトは互換性・移行確認用にリポジトリへ残していますが、新規導入および更新はモジュールZIP（`FTPD-Tailscale.zip`）を使用してください。
 
-| モード | 待受 | 公開先 | 備考 |
-| --- | --- | --- | --- |
-| `tailscale`（既定） | Tailscale IPv4 `:21` | `/storage/emulated/0` | 読み書き可能 |
-| `tailscale`（既定） | Tailscale IPv4 `:2121` | `/` | root権限で読み書き可能 |
-| `localhost`（任意） | `127.0.0.1:2121` | `/` | ADBポート転送向け。Tailscale不要 |
+## 公開ポートと仕様
 
-- 従来のBusyBox `tcpsvd -vE` + `ftpd -w -A` を継続使用します。接続ごとのラッパーで21/2121番ポートの全FTPセッションを監視します。
-- Tailscaleモードでは `tailscale ip -4`、失敗時は`tailscale0`からIPv4を取得します。監視プロセスは `ip monitor address` のnetlinkイベントで `tailscale0` のアドレス変化を受け取った時だけ現在のIPと待受IPを比べます。定期ポーリングはしません（`ip monitor` が使えない環境でのみ60秒間隔の確認へ落とします）。
-- IPがまだ無い間は待機状態（説明欄・CLIに「待機中 (Tailscale IP待ち)」）で待ち続け、IPが現れたら自動で待受を始めます。TailSocks rootモードのようにTailscaleが遅れて上がる環境でも、起動直後の一定時間で諦めません。IPが変われば新しいIPで待受し直し、消えれば待受を止めて待機状態へ戻ります。
-- Magisk・KernelSU・APatchそれぞれに内蔵されたBusyBoxを自動検出します。追加のBusyBoxパッケージは不要です。
-- 起動・停止・ポート21/2121の生存状態をモジュールの説明欄およびCLIに表示します。KernelSUでは対応版なら`override.description`も更新します。管理アプリを開いたままの場合は一覧を再表示してください。
-- module管理アプリの有効・無効は通常のモジュール切替です。**アクションボタン**を押してから音量上でFTPを一時停止・再開、音量下でMediaScanを手動実行できます。FTP一時停止は再起動後も維持されます。
-- **自動MediaScan**: 21番/2121番のすべてのFTPセッションが終了し、TCP接続も10秒間ゼロのままなら、共有ストレージ（`external_primary`）のスキャンを1回要求します。
+| モード | 待受アドレス・ポート | 公開ディレクトリ | 権限・用途 |
+| :--- | :--- | :--- | :--- |
+| `tailscale`（既定） | Tailscale IPv4 `:21` | `/storage/emulated/0` | 内部ストレージ（読み書き可） |
+| `tailscale`（既定） | Tailscale IPv4 `:2121` | `/` | ルート全体（root権限で読み書き可） |
+| `localhost`（任意） | `127.0.0.1:2121` | `/` | ADBポート転送向け（Tailscale不要） |
 
-FTPは暗号化されないプロトコルです。Tailscaleモードでは、VPN外のインターフェースには待受しません。`2121`番で`/`をroot権限のまま公開するため、Tailnet ACL・端末の安全性には十分注意してください。
+- **サーバー実装**: 各root管理アプリ内蔵のBusyBoxを自動検出し、`tcpsvd -vE` + `ftpd -w -A` で動作します（追加のBusyBox導入は不要）。
+- **IP自動追従**: `tailscale ip -4`（失敗時は`tailscale0`インターフェース）からIPv4を取得します。`ip monitor address`（netlinkイベント）で`tailscale0`の変化を検知したときのみ再待受を行うため、定期ポーリングは発生しません（`ip monitor` 非対応環境のみ60秒間隔へフォールバック）。
+- **遅延起動への対応**: 起動直後にTailscale IPが存在しない場合は「待機中 (Tailscale IP待ち)」として待ち続け、IPが付与された時点で自動的に待受を開始します。IPが変更されれば再待受し、消失すれば待機状態へ戻ります。
+- **状態表示と操作**: 現在の稼働状態（`[FTP: ...]`）をモジュール管理アプリの説明欄およびCLIに表示します（KernelSU対応版では`override.description`も更新。表示が古い場合は一覧を再読み込みしてください）。管理アプリの**アクションボタン**またはCLIからFTPの一時停止・MediaScanを実行できます。
+
+> **セキュリティに関する注意**
+> FTPは通信が暗号化されないプロトコルです。`tailscale`モードではVPN外のインターフェースでは待受しませんが、ポート`2121`は`/`をroot権限のまま公開するため、TailnetのACL設定や端末のセキュリティ管理には十分注意してください。
 
 ## 必要なもの
 
-- [Magisk](https://github.com/topjohnwu/Magisk)、[KernelSU](https://github.com/tiann/KernelSU)、[APatch](https://github.com/bmax121/APatch) のいずれか
-- Tailscaleモードでは、起動済みのTailscaleデーモンおよび使用可能な`tailscale`コマンドまたは`tailscale0`インターフェース
-- Tailscaleモードでは`/dev/net/tun`（無い場合は後述の修復オプション）
+- [Magisk](https://github.com/topjohnwu/Magisk) / [KernelSU](https://github.com/tiann/KernelSU) / [APatch](https://github.com/bmax121/APatch) のいずれか
 - rootシェル（`su`）
 
-従来の[Magisk-Tailscaled](https://github.com/anasfanani/magisk-tailscaled)など、**Tailscale本体の導入は別途必要**です。FTPモジュールはTailscaleデーモンをインストールしません。KernelSU / APatchでは各環境で動作するTailscaleの用意が必要です。
+### Tailscaleモードを使う場合の追加要件
 
-## 1. CLIでダウンロード・インストール・更新
+本モジュールはTailscale本体をインストールしません。別途、カーネル上に`tailscale0`インターフェースを持つTailscale環境が必要です。
 
-`su`が使えるAndroid端末のシェル、または`adb shell`内で実行します。`FTPD-Tailscale.zip`は[統合リリースのLatest](https://github.com/SyameimaruKoa/magisk-ftpd-tailscale/releases/latest)で配布します。同じリリースにMulti-IP版の`Tethering_FTPD_Multi-IP.zip`も収録しています。両者は別々のモジュールZIPであり、必要な方だけをインストールしてください。
+- **対応している形態**
+  - [Magisk-Tailscaled](https://github.com/anasfanani/magisk-tailscaled) などのモジュール版 `tailscaled`
+  - [TailSocks](https://github.com/bropines/tailsocks) の **rootモード**（Magisk等へCLIラッパーを導入する形態 / SC-52Bで確認済み）
+- **非対応の形態**
+  - TailSocksの通常のVPN（TUN）モード・SOCKS5プロキシモード、およびGoogle Play等の公式Tailscaleアプリは`tailscale0`を持たないため、`tailscale`モードでは待受できません。これらを使う場合は後述の **`localhost`モード** を利用してください。
+- **その他**
+  - `/dev/net/tun` デバイス（存在しない場合は後述の修復オプションを有効化）
+  - `/system/bin/ip`（iproute2の`ip monitor address`によるIP自動追従に使用。非対応環境では60秒間隔の確認にフォールバック）
 
-### ダウンロード（3つのroot管理方式共通）
+## 1. インストール・更新（CLI）
+
+`su`が使える端末シェル、または`adb shell`から実行します。モジュールZIPは[統合リリースのLatest](https://github.com/SyameimaruKoa/magisk-ftpd-tailscale/releases/latest)で配布しています（Multi-IP版 `Tethering_FTPD_Multi-IP.zip` とは別モジュールのため、必要な方のみ導入してください）。
+
+### ZIPのダウンロードと検証（共通）
 
 ```sh
 su -c '
@@ -58,31 +71,101 @@ su -c '
 '
 ```
 
-### インストール（使っているroot管理方式のコマンドを1つ選ぶ）
+### モジュールのインストール（環境に合わせて1つ選択）
 
-Magisk:
+**Magisk:**
 
 ```sh
 su -c 'magisk --install-module /data/local/tmp/FTPD-Tailscale.zip'
 ```
 
-KernelSU:
+**KernelSU:**
 
 ```sh
 su -c '/data/adb/ksu/bin/ksud module install /data/local/tmp/FTPD-Tailscale.zip'
 ```
 
-APatch:
+**APatch:**
 
 ```sh
 su -c '/data/adb/ap/bin/apd module install /data/local/tmp/FTPD-Tailscale.zip'
 ```
 
-インストール・更新に成功したら**端末を再起動**してください。APatch等でCLIインストールが失敗する場合は、管理アプリのモジュールZIPインストール機能を使ってください。
+インストール・更新後は**端末を再起動**してください。CLIでの導入が失敗する場合は、各管理アプリのZIPインストール機能から導入してください。
 
-## 2. 旧スクリプトから移行する
+## 2. 基本操作・状態確認
 
-**重複待受を防ぐため、古い`service.d`スクリプトを削除してから再起動**します。以下はこのリポジトリで過去に使用していた名前のみを指定しており、ほかのroot起動スクリプトは消しません。
+### 管理アプリからの操作
+
+- **モジュール全体の有効・無効**: 管理アプリのモジュール一覧から切り替えます（反映には再起動が必要です）。
+- **アクションボタン（FTP一時停止 / MediaScan）**: 対応する管理アプリでアクションボタンを押すと、**30秒間**音量キーの入力を待ち受けます。
+  - **音量上**: FTPのみ一時停止・再開（状態は再起動後も維持されます）
+  - **音量下**: 共有ストレージ（`external_primary`）のMediaScanを手動実行
+
+### CLIからの操作
+
+| 操作 | コマンド |
+| :--- | :--- |
+| 状態・待受アドレスの確認 | `su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh status'` |
+| FTPのみ一時停止 | `su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh disable'` |
+| FTPのみ再開 | `su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh enable'` |
+| 一時停止・再開のトグル | `su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh toggle'` |
+| MediaScanの手動実行 | `su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh scan'` |
+| ヘルプ表示 | `su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh --help'` |
+
+- `enable` / `disable` / アクションボタンはFTP機能のみを切り替えます。モジュール自体を無効化している場合は管理アプリから有効化・再起動してください。
+- FTP停止時は`tcpsvd`リスナーを停止しますが、すでに確立済みのセッションは終了まで残る場合があります。
+- Tailscale IPの変化には監視プロセスが自動追従するため、再待受のために`disable`→`enable`を実行する必要はありません。
+
+## 3. モード切替（`localhost`専用モード）
+
+Tailscaleを使わず、USBデバッグ（ADBポート転送）経由でPCから接続したい場合は、`config.conf`を`localhost`モードへ変更します。監視プロセスが数秒以内に検知して待受を切り替えます。
+
+```sh
+# localhostモードへ変更
+su -c 'sed -i "s/^MODE=.*/MODE=localhost/" /data/adb/modules/ftpd-tailscale/config.conf'
+
+# tailscaleモードへ戻す場合
+su -c 'sed -i "s/^MODE=.*/MODE=tailscale/" /data/adb/modules/ftpd-tailscale/config.conf'
+```
+
+PC側で以下を実行し、`ftp://127.0.0.1:2121` へ接続してください。
+
+```sh
+adb forward tcp:2121 tcp:2121
+```
+
+## 4. MediaScan（メディア再スキャン）
+
+FTPで転送した写真や動画をGoogleフォト等へ反映させるため、AndroidのMediaProviderへ`external_primary`のスキャン要求を送ります（手動・自動の両方に対応）。
+
+- **自動MediaScanの動作**
+  - FTP接続が一度でも成立すると自動スキャンが予約されます。
+  - ポート21/2121のセッションとTCP接続を監視し、**全クライアントが切断されてから10秒間の無接続状態**を確認すると1回実行します（途中で再接続された場合はタイマーをやり直します）。
+  - 実行失敗時は60秒以上あけて再試行し、最終要求日時とログをモジュール内の `run/scan.last` / `run/scan.log` に記録します（`ftpd.sh status`でも確認可能）。
+  - OS上で無応答のTCP接続が残っている場合は、その接続が解放されるまで待機します。
+- **注意点**
+  - 共有ストレージ全体が対象となるため、実行中はCPU・ストレージI/O負荷が発生します。ファイル転送中の手動実行は避けてください。
+  - 正常応答が返った場合も、Android側の走査完了までは保証しません。また、Android 15実機での確認は`scan_file`のみ実施済みで、`scan_volume`の動作は環境により要確認です。
+
+## 5. オプション：`/dev/net/tun` の自動作成
+
+Tailscaleの動作に必要な`/dev/net/tun`が存在しない端末向けに、旧`fix_tun.sh`相当の処理を`post-fs-data.sh`から実行できます（既定は無効）。
+
+```sh
+# 有効化（再起動後に反映）
+su -c 'touch /data/adb/modules/ftpd-tailscale/enable_tun_fix'
+
+# 再起動後の確認
+su -c 'ls -lZ /dev/net/tun'
+
+# 無効化（再起動後に反映）
+su -c 'rm -f /data/adb/modules/ftpd-tailscale/enable_tun_fix'
+```
+
+## 6. 旧スクリプトからの移行
+
+以前の`service.d` / `post-fs-data.d`方式から移行する場合は、**重複待受を防ぐため**に本リポジトリ由来の旧スクリプトを削除し、モジュール導入後に再起動してください（他のスクリプトは削除されません）。
 
 ```sh
 su -c '
@@ -94,122 +177,26 @@ su -c '
 '
 ```
 
-`/data/adb/post-fs-data.d/fix_tun.sh`を使用していた場合は、下記の修復オプションを有効にし、**再起動してtunデバイスが使用可能なことを確認した後**に、旧スクリプトを削除します。
+`/data/adb/post-fs-data.d/fix_tun.sh`を使用していた場合は、上記「5. `/dev/net/tun` の自動作成」を有効にして再起動し、`/dev/net/tun`が使用可能なことを確認したうえで削除してください。
 
 ```sh
 su -c 'rm -f /data/adb/post-fs-data.d/fix_tun.sh'
 ```
 
-> 旧スクリプトを消すだけでは、**今動いているFTPプロセスは停止しない**場合があります。モジュール導入後に一度再起動してください。
+> 旧スクリプトの削除だけでは実行中のFTPプロセスは停止しないため、削除・導入後は必ず端末を再起動してください。
 
-## 3. 有効・無効・ステータス
+## 既知の制限・Tips
 
-管理アプリ（Magisk / KernelSU / APatch）のモジュール画面からモジュール全体を有効化・無効化できます。通常は再起動後に有効・無効が確定します。説明欄の`[FTP: ...]`に現在の状態を表示します。管理アプリの**アクション**ボタンでFTPのみ一時停止・再開できます（アプリ側がアクションボタンに対応している必要があります）。
+- **Android / iOS版 VLC について**: VLCはすべてのフォルダをファイルとして誤認するため正常に利用できません。FTP経由で再生したい場合は、MiXplorerなどのファイラーアプリをプロキシとして経由してください。
+- **TailDriveとの使い分け**: 読み込み専用のファイルサーバーとして使う場合は、Tailscale公式の **TailDrive** の利用をおすすめします。一方で、大量のファイルを書き込む用途ではFTPの方が安定して動作します。
 
-CLIで状態表示:
+## リポジトリ構成とリリース仕様
 
-```sh
-su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh status'
-```
+- `module/`: `FTPD-Tailscale.zip` としてパッケージングされるメインモジュール
+- `Tethering_FTPD_Multi-IP/`: 別用途のIP指定型モジュール（`Tethering_FTPD_Multi-IP.zip`）
+- `android-ftpd-tailscale.sh` / `android-ftpd_localhost.sh` / `fix_tun.sh`: 従来方式のスクリプト（互換・参照用）
 
-CLIでFTPのみ無効化:
+### GitHub Releases について
 
-```sh
-su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh disable'
-```
-
-CLIでFTPのみ有効化:
-
-```sh
-su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh enable'
-```
-
-CLIヘルプ:
-
-```sh
-su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh --help'
-```
-
-- `enable` / `disable` / アクションはFTP機能のみ切り替えます。管理アプリでモジュール全体を無効化している場合は、そちらの有効化・再起動が必要です。
-- FTP停止時には監視中の`tcpsvd`リスナーを停止します。すでに確立しているFTPセッションは終了まで残る場合があります。
-- Tailscale IPの出現・変更・消失には監視プロセスが自動追従します。再待受のために`disable`→`enable`は不要です。
-
-### アクションボタンの操作
-
-モジュール管理アプリのアクションボタンを押すと、30秒間だけ音量キーを待ち受けます。
-
-- **音量上**: 従来どおりFTPを一時停止・再開します。既存の`enable`/`disable`/`toggle`コマンドもそのまま使えます。
-- **音量下**: AndroidのMediaProviderへ`external_primary`のメディア再スキャンを要求します。転送した写真や動画がGoogleフォト等で見えないときに使用します。
-
-MediaScanは**自動・手動の両方**に対応します。自動では、FTPの制御接続をポート21/2121でまとめて判定し、1台でも接続していれば実行を保留します。最後の切断後に10秒間の無接続状態を確認し、その間に再接続されたら待機時間をやり直します。異常終了したセッションの古い記録は除去します。転送中の手動スキャンは避けてください。端末内の共有ストレージ全体が対象になるため、スキャン中はCPU・ストレージI/Oの負荷が生じる場合があります。
-
-CLIから手動スキャンする場合:
-
-```sh
-su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh scan'
-```
-
-自動スキャンはFTP接続が一度でも成立した場合に予約され、すべての端末が切断されるまで実行されません。実行失敗時は60秒以上あけて再試行し、最終要求日時と実行結果をモジュールの`run/scan.last`・`run/scan.log`に記録します。`ftpd.sh status`からも最終自動要求日時を確認できます。**FTP接続がOS上で切断済みと判断されない（無応答でTCP接続が残る）場合は、その接続が解放されるまで待機します。**
-
-実行時にAndroidへ走査を要求しますが、要求が正常に返ってもスキャンの完了までは保証しません。動作確認はAndroid 15の`scan_file`のみ実施済みで、`scan_volume`は実機での確認が必要です。
-
-## 4. localhost専用（Tailscaleに依存しない）
-
-旧`android-ftpd_localhost.sh`の機能もモジュールへ移行しました。モジュールの`config.conf`を変更します。
-
-```sh
-su -c 'sed -i "s/^MODE=.*/MODE=localhost/" /data/adb/modules/ftpd-tailscale/config.conf'
-```
-
-モード変更は監視プロセスが数秒で検知して待受し直します。Tailscaleモードへ戻す場合は`MODE=tailscale`にしてください。
-
-接続するPCでADBポート転送:
-
-```sh
-adb forward tcp:2121 tcp:2121
-```
-
-転送先は`ftp://127.0.0.1:2121`です。
-
-## 5. `/dev/net/tun`が存在しない場合（任意）
-
-従来の`fix_tun.sh`と同じデバイス作成処理をモジュールの`post-fs-data.sh`から起動できます。既定ではオフです。必要な端末でのみ有効にしてください。
-
-```sh
-su -c 'touch /data/adb/modules/ftpd-tailscale/enable_tun_fix'
-```
-
-設定後に再起動し、以下で確認します。
-
-```sh
-su -c 'ls -lZ /dev/net/tun'
-```
-
-無効化する場合（再起動で反映）:
-
-```sh
-su -c 'rm -f /data/adb/modules/ftpd-tailscale/enable_tun_fix'
-```
-
-## 注意：Android / iOS版VLC
-
-なんとAndroid版やiOS版のVLCには**対応していません**！！！
-
-理由はすべてのフォルダをファイルとして認識するから。使い物にならないってーの。
-どうしてもその用途で使いたかったらMiXとかのファイラーでプロキシして再生。
-
-読み込み用のファイルサーバーとしてこれから使うつもりなら、これを使わずにTailscaleのTailDriveを使った方が良いと思います。TailDriveは神。
-
-多数のファイルの書き込み等はあまり安定しないのでFTPを使うのは大いにあり。
-
-## GitHub Release
-
-- **前回そのモジュールを公開したReleaseから変更があったZIPのみ**ビルド・添付します。片方が未更新ならそのZIPは含めません。
-- 公開リリースには**Latest**指定を付けます。ただしLatestに両方のZIPがあるとは限りません。
-- [Release一覧](https://github.com/SyameimaruKoa/magisk-ftpd-tailscale/releases)から必要なモジュール名のZIPを選んでください。
-- ワークフローの手動実行ではMulti-IP版への追加IP設定、ドラフト作成を従来どおり利用できます。追加IPを指定した場合はMulti-IP版をビルドします。ドラフトにはLatest指定を付けません。
-
-## その他の既存コード
-
-- `android-ftpd-tailscale.sh` / `android-ftpd_localhost.sh` / `fix_tun.sh`: 従来方式のスクリプト（既存のコードは残しています）
-- `Tethering_FTPD_Multi-IP/`: 別用途のIP指定型モジュール（今回のモジュール化では変更しません）
+- 前回公開したReleaseから変更があったモジュールのZIPのみをビルド・添付するため、**Latestリリースに両方のZIPが揃っているとは限りません**。目当てのZIPがない場合は[Release一覧](https://github.com/SyameimaruKoa/magisk-ftpd-tailscale/releases)から該当バージョンを選択してください。
+- ワークフローの手動実行では、Multi-IP版への追加IP指定やドラフトリリース作成（Latest対象外）を利用できます。
