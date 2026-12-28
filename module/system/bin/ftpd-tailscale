@@ -1,0 +1,11 @@
+#!/system/bin/sh
+# FTPD Tailscale管理コマンド。引数はモジュール内ftpd.shへそのまま渡す。
+# ヘルプはftpd.sh下部のshow_help()を参照（-h / --help / 引数なしで表示）。
+MODDIR=/data/adb/modules/ftpd-tailscale
+
+if [ ! -f "$MODDIR/ftpd.sh" ]; then
+    echo 'FTPD Tailscaleモジュールが見つからぬ。再起動後か、モジュールが有効か確認するのじゃ。' >&2
+    exit 1
+fi
+
+exec /system/bin/sh "$MODDIR/ftpd.sh" "$@"

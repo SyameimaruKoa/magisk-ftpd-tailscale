@@ -3,7 +3,7 @@
 MODDIR=${0%/*}
 RUNDIR="$MODDIR/run"
 PID_MONITOR="$RUNDIR/monitor.pid"
-DESCRIPTION='FTP (Tailscale/localhost、21: 内部ストレージ / 2121: ルート)。アクション: 音量上でFTP切替、音量下でMediaScan。'
+DESCRIPTION='FTP (Tailscale/localhost、21: 内部ストレージ / 2121: ルート)。コマンド: ftpd-tailscale。アクション: 音量上でFTP切替、音量下でMediaScan。'
 
 # 管理方式に応じて各マネージャー内蔵のBusyBoxを利用する。
 find_busybox() {
@@ -83,6 +83,122 @@ get_tail_ip() {
     case "$TAIL_IP" in
         ''|*[!0-9.]*) TAIL_IP='' ;;
     esac
+}
+
+# 待受に渡す前にIPv4として厳密に検証する（先頭ゼロ付き表記も除く）。
+valid_ipv4() {
+    case "$1" in
+        ''|*[!0-9.]*|.*|*.|*..*) return 1 ;;
+    esac
+    OLD_IFS=$IFS
+    IFS=.
+    # 上で数字とドットだけに絞ってあるため、ここでの分割は安全。
+    set -- $1
+    IFS=$OLD_IFS
+    [ "$#" -eq 4 ] || return 1
+    for OCTET in "$@"; do
+        case "$OCTET" in
+            ''|*[!0-9]*|0?*) return 1 ;;
+        esac
+        [ "$OCTET" -le 255 ] || return 1
+    done
+}
+
+find_ip_cmd() {
+    if command -v ip >/dev/null 2>&1; then
+        IP_CMD=ip
+    else
+        IP_CMD="$BBOX ip"
+    fi
+}
+
+# 一時ローカル公開用のLAN側IPv4。Wi-Fi/有線/テザリングを優先し、
+# モバイル回線とTailscaleのアドレスは公開先にしない。
+get_local_ip() {
+    LOCAL_IP=''
+    LOCAL_IF=''
+    find_ip_cmd
+    for IFACE in wlan0 wlan1 eth0 eth1 ap0 swlan0 rndis0 usb0 ncm0 bt-pan p2p-wlan0-0; do
+        CANDIDATE=$($IP_CMD -4 addr show dev "$IFACE" 2>/dev/null | $BBOX grep 'inet ' | $BBOX awk '{print $2}' | $BBOX cut -d/ -f1 | $BBOX sed -n '1p')
+        if valid_ipv4 "$CANDIDATE"; then
+            LOCAL_IP="$CANDIDATE"
+            LOCAL_IF="$IFACE"
+            return 0
+        fi
+    done
+    # 上記に無い機種向けに、globalアドレスから除外インターフェースを外して先頭を取る。
+    CANDIDATE=$($IP_CMD -4 addr show scope global 2>/dev/null | $BBOX awk '
+        /^[0-9]+:/ { iface=$2; sub(/:$/, "", iface); sub(/@.*/, "", iface) }
+        / inet / {
+            if (iface ~ /^(lo|tailscale|rmnet|ccmni|tun|wg|dummy|v4-)/) next
+            split($2, a, "/")
+            print iface, a[1]
+            exit
+        }')
+    LOCAL_IF=${CANDIDATE%% *}
+    LOCAL_IP=${CANDIDATE##* }
+    if ! valid_ipv4 "$LOCAL_IP"; then
+        LOCAL_IP=''
+        LOCAL_IF=''
+        return 1
+    fi
+}
+
+# 一時的にLANへ公開する。監視プロセスには組み込まず、ターミナルの前景で
+# 21（内部ストレージ）のみ待受し、Ctrl+Cやターミナル終了で閉じる。
+# 設定は書き換えず、FTP一時停止中でも明示実行すれば開く。
+run_local() {
+    if [ "$#" -gt 1 ]; then
+        echo '使い方: ftpd-tailscale local [IPv4アドレス]' >&2
+        return 2
+    fi
+    if ! find_busybox; then
+        echo 'BusyBoxが見つからぬ。' >&2
+        return 1
+    fi
+    if [ "$(id -u 2>/dev/null)" != 0 ]; then
+        echo 'ローカル公開はrootで実行するのじゃ: su -c "ftpd-tailscale local"' >&2
+        return 1
+    fi
+    find_ip_cmd
+    if [ -n "${1:-}" ]; then
+        LOCAL_IP="$1"
+        LOCAL_IF='指定'
+        if ! valid_ipv4 "$LOCAL_IP"; then
+            echo "IPv4アドレスが不正じゃ: $LOCAL_IP" >&2
+            return 2
+        fi
+        case "$LOCAL_IP" in
+            127.*|0.*)
+                echo 'ローカル公開にはLAN側のIPv4を指定するのじゃ。' >&2
+                return 2
+                ;;
+        esac
+        if ! $IP_CMD -4 addr show scope global 2>/dev/null | $BBOX grep -q " inet $LOCAL_IP/"; then
+            echo "指定IPはこの端末に付与されておらぬ: $LOCAL_IP" >&2
+            return 1
+        fi
+    elif ! get_local_ip; then
+        echo 'ローカルIPが見つからぬ。Wi-Fi/テザリング接続を確認するか、IPを明示指定するのじゃ。' >&2
+        return 1
+    fi
+    mkdir -p "$RUNDIR"
+    printf 'ローカル公開中: ftp://%s:21/ -> /storage/emulated/0 (%s)\n' "$LOCAL_IP" "$LOCAL_IF"
+    echo '21のみじゃ。2121（ルート全体）は開かぬ。Ctrl+Cで終了するのじゃ。'
+    echo '注意: 同じLANの相手は匿名で読み書きできる。公共Wi-Fiでは使うな。'
+    "$BBOX" tcpsvd -vE "$LOCAL_IP" 21 "$MODDIR/ftpd-session.sh" "$BBOX" /storage/emulated/0 &
+    LOCAL_PID=$!
+    trap 'kill "$LOCAL_PID" 2>/dev/null; exit 130' INT
+    trap 'kill "$LOCAL_PID" 2>/dev/null; exit 143' TERM
+    trap 'kill "$LOCAL_PID" 2>/dev/null; exit 129' HUP
+    wait "$LOCAL_PID"
+    LOCAL_STATUS=$?
+    trap - INT TERM HUP
+    if [ "$LOCAL_STATUS" -ne 0 ]; then
+        echo "ローカル公開に失敗した (tcpsvd終了コード $LOCAL_STATUS)。ポート21の競合などを確認するのじゃ。" >&2
+        return 1
+    fi
+    echo 'ローカル公開を終了したのじゃ。'
 }
 
 start_servers() {
@@ -346,6 +462,9 @@ print_status() {
     else
         echo '127.0.0.1:2121/tcp -> /'
     fi
+    if get_local_ip; then
+        printf '一時ローカル公開: ftpd-tailscale local (%s:21、前景実行)\n' "$LOCAL_IP"
+    fi
     if [ -f "$RUNDIR/scan.pending" ]; then
         echo '自動MediaScan: 全FTP接続の切断と10秒間の無接続待ち'
     fi
@@ -370,6 +489,36 @@ flip_pause() {
     print_status
 }
 
+# config.confを直接編集せずにモードを確認・変更する。
+set_mode() {
+    if [ "$#" -gt 1 ]; then
+        echo '使い方: ftpd-tailscale mode [tailscale|localhost]' >&2
+        return 2
+    fi
+    if ! find_busybox; then
+        echo 'BusyBoxが見つからぬ。' >&2
+        return 1
+    fi
+    if [ -z "${1:-}" ]; then
+        get_mode
+        echo "現在のモード: $MODE"
+        return 0
+    fi
+    case "$1" in
+        tailscale|localhost) ;;
+        *)
+            echo "不明なモードじゃ: $1 (tailscale|localhost)" >&2
+            return 2
+            ;;
+    esac
+    if $BBOX grep -q '^MODE=' "$MODDIR/config.conf" 2>/dev/null; then
+        $BBOX sed -i "s/^MODE=.*/MODE=$1/" "$MODDIR/config.conf" || return 1
+    else
+        echo "MODE=$1" >> "$MODDIR/config.conf" || return 1
+    fi
+    echo "モードを $1 にした。監視プロセスが数秒で待受を切り替えるのじゃ。"
+}
+
 # 手動実行および全FTPセッション切断後の自動実行で共用する。
 scan_media() {
     echo '共有ストレージ(external_primary)のMediaScanを要求するのじゃ。'
@@ -392,21 +541,31 @@ scan_media() {
 
 show_help() {
     cat <<'HELP'
-使い方: ftpd.sh <コマンド>
+使い方: ftpd-tailscale <コマンド>
+        su -c 'ftpd-tailscale status' のようにrootで実行する。
 
 コマンド:
-    status      現在のFTP稼働状態、待受アドレスと公開ディレクトリを表示
-    enable      FTPを有効化（モジュール全体の無効化は解除しない）
-    disable     FTPを停止（設定は再起動後も保持）
-    toggle      FTPの有効/無効を切り替え、状態を表示
-    scan        共有ストレージのMediaScanを即時に手動実行（自動スキャンとは独立）
-    monitor     起動時の監視プロセスを開始（service.sh専用）
-    -h, --help  このヘルプを表示
+    status              現在のFTP稼働状態、待受アドレスと公開ディレクトリを表示
+    enable              FTPを有効化（モジュール全体の無効化は解除しない）
+    disable             FTPを停止（設定は再起動後も保持）
+    toggle              FTPの有効/無効を切り替え、状態を表示
+    mode [tailscale|localhost]
+                        現在のモードを表示、または変更（監視プロセスが数秒で待受し直す）
+    local [IPv4]        LAN側IPへ一時公開。ターミナルの前景で21（内部ストレージ）のみ
+                        待受し、Ctrl+Cやターミナル終了で閉じる。--local / --local=IPv4も可。
+                        IP省略時はWi-Fi/有線/テザリング側を自動取得する。
+                        2121（ルート全体）は開かず、設定も書き換えない。
+                        FTP一時停止中でも明示実行すれば開く。
+                        同じLANの相手は匿名で読み書きできるため公共Wi-Fiでは使わない。
+    scan                共有ストレージのMediaScanを即時に手動実行（自動スキャンとは独立）
+    monitor             起動時の監視プロセスを開始（service.sh専用）
+    -h, --help          このヘルプを表示
 
 設定:
-    config.conf の MODE=tailscale または MODE=localhost
+    config.conf の MODE=tailscale または MODE=localhost（modeコマンドでも変更可）
     モード変更は監視プロセスが数秒で検知して待受し直す。
     モジュール管理画面の無効化は別途行い、再起動後も無効状態を保持する。
+    コマンドはモジュール有効時に/system/binへ配置され、導入・更新後の再起動で使える。
 HELP
 }
 
@@ -428,10 +587,21 @@ case "$1" in
     toggle)
         flip_pause
         ;;
+    mode)
+        shift
+        set_mode "$@"
+        ;;
+    local|--local)
+        shift
+        run_local "$@"
+        ;;
+    --local=*)
+        run_local "${1#--local=}"
+        ;;
     scan)
         scan_media
         ;;
-    -h|--help|'')
+    -h|--help|help|'')
         show_help
         ;;
     *)
