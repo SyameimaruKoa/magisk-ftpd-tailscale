@@ -19,14 +19,15 @@ Androidのroot権限で動作するBusyBox製FTPサーバーモジュールで�
 | `tailscale`（既定） | Tailscale IPv4 `:21` | `/storage/emulated/0` | 内部ストレージ（読み書き可） |
 | `tailscale`（既定） | Tailscale IPv4 `:2121` | `/` | ルート全体（root権限で読み書き可） |
 | `localhost`（任意） | `127.0.0.1:2121` | `/` | ADBポート転送向け（Tailscale不要） |
+| 一時ローカル公開（任意） | LAN側IPv4 `:21` のみ | `/storage/emulated/0` | `ftpd-tailscale local` の前景実行中だけ（2121は開かない） |
 
 - **サーバー実装**: 各root管理アプリ内蔵のBusyBoxを自動検出し、`tcpsvd -vE` + `ftpd -w -A` で動作します（追加のBusyBox導入は不要）。
 - **IP自動追従**: `tailscale ip -4`（失敗時は`tailscale0`インターフェース）からIPv4を取得します。`ip monitor address`（netlinkイベント）で`tailscale0`の変化を検知したときのみ再待受を行うため、定期ポーリングは発生しません（`ip monitor` 非対応環境のみ60秒間隔へフォールバック）。
 - **遅延起動への対応**: 起動直後にTailscale IPが存在しない場合は「待機中 (Tailscale IP待ち)」として待ち続け、IPが付与された時点で自動的に待受を開始します。IPが変更されれば再待受し、消失すれば待機状態へ戻ります。
-- **状態表示と操作**: 現在の稼働状態（`[FTP: ...]`）をモジュール管理アプリの説明欄およびCLIに表示します（KernelSU対応版では`override.description`も更新。表示が古い場合は一覧を再読み込みしてください）。管理アプリの**アクションボタン**またはCLIからFTPの一時停止・MediaScanを実行できます。
+- **状態表示と操作**: 現在の稼働状態（`[FTP: ...]`）をモジュール管理アプリの説明欄およびCLIに表示します（KernelSU対応版では`override.description`も更新。表示が古い場合は一覧を再読み込みしてください）。管理アプリの**アクションボタン**、または管理コマンド `ftpd-tailscale` から状態確認・FTPの一時停止・モード切替・MediaScan・一時ローカル公開を実行できます。
 
 > **セキュリティに関する注意**
-> FTPは通信が暗号化されないプロトコルです。`tailscale`モードではVPN外のインターフェースでは待受しませんが、ポート`2121`は`/`をroot権限のまま公開するため、TailnetのACL設定や端末のセキュリティ管理には十分注意してください。
+> FTPは通信が暗号化されないプロトコルです。`tailscale`モードではVPN外のインターフェースでは待受しませんが、ポート`2121`は`/`をroot権限のまま公開するため、TailnetのACL設定や端末のセキュリティ管理には十分注意してください。一時ローカル公開（`ftpd-tailscale local`）中は、同じLANの相手が匿名で内部ストレージを読み書きできます。公共Wi-Fiでは使わず、終わったらCtrl+Cで閉じてください。
 
 ## 必要なもの
 
@@ -104,29 +105,34 @@ su -c '/data/adb/ap/bin/apd module install /data/local/tmp/FTPD-Tailscale.zip'
 
 ### CLIからの操作
 
+モジュール有効時は管理コマンド `ftpd-tailscale` が `/system/bin` へ配置されます（導入・更新後の再起動で有効）。rootシェルでは `ftpd-tailscale status` のように直接実行できます。
+
 | 操作 | コマンド |
 | :--- | :--- |
-| 状態・待受アドレスの確認 | `su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh status'` |
-| FTPのみ一時停止 | `su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh disable'` |
-| FTPのみ再開 | `su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh enable'` |
-| 一時停止・再開のトグル | `su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh toggle'` |
-| MediaScanの手動実行 | `su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh scan'` |
-| ヘルプ表示 | `su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh --help'` |
+| 状態・待受アドレスの確認 | `su -c 'ftpd-tailscale status'` |
+| FTPのみ一時停止 | `su -c 'ftpd-tailscale disable'` |
+| FTPのみ再開 | `su -c 'ftpd-tailscale enable'` |
+| 一時停止・再開のトグル | `su -c 'ftpd-tailscale toggle'` |
+| モード確認・切替 | `su -c 'ftpd-tailscale mode'` / `su -c 'ftpd-tailscale mode localhost'` |
+| 一時ローカル公開（前景、21のみ） | `su -c 'ftpd-tailscale local'` |
+| MediaScanの手動実行 | `su -c 'ftpd-tailscale scan'` |
+| ヘルプ表示 | `su -c 'ftpd-tailscale --help'` |
 
-- `enable` / `disable` / アクションボタンはFTP機能のみを切り替えます。モジュール自体を無効化している場合は管理アプリから有効化・再起動してください。
+- `enable` / `disable` / アクションボタンはFTP機能のみを切り替えます。モジュール自体を無効化している場合は管理アプリから有効化・再起動してください（無効時はコマンドも配置されません）。
 - FTP停止時は`tcpsvd`リスナーを停止しますが、すでに確立済みのセッションは終了まで残る場合があります。
 - Tailscale IPの変化には監視プロセスが自動追従するため、再待受のために`disable`→`enable`を実行する必要はありません。
+- 従来の `su -c 'sh /data/adb/modules/ftpd-tailscale/ftpd.sh status'` 形式も引き続き使えます。
 
-## 3. モード切替（`localhost`専用モード）
+## 3. モード切替（`localhost`専用モード）と一時ローカル公開
 
-Tailscaleを使わず、USBデバッグ（ADBポート転送）経由でPCから接続したい場合は、`config.conf`を`localhost`モードへ変更します。監視プロセスが数秒以内に検知して待受を切り替えます。
+Tailscaleを使わず、USBデバッグ（ADBポート転送）経由でPCから接続したい場合は、`localhost`モードへ変更します。監視プロセスが数秒以内に検知して待受を切り替えます。
 
 ```sh
 # localhostモードへ変更
-su -c 'sed -i "s/^MODE=.*/MODE=localhost/" /data/adb/modules/ftpd-tailscale/config.conf'
+su -c 'ftpd-tailscale mode localhost'
 
 # tailscaleモードへ戻す場合
-su -c 'sed -i "s/^MODE=.*/MODE=tailscale/" /data/adb/modules/ftpd-tailscale/config.conf'
+su -c 'ftpd-tailscale mode tailscale'
 ```
 
 PC側で以下を実行し、`ftp://127.0.0.1:2121` へ接続してください。
@@ -134,6 +140,21 @@ PC側で以下を実行し、`ftp://127.0.0.1:2121` へ接続してください�
 ```sh
 adb forward tcp:2121 tcp:2121
 ```
+
+### 一時的にLANへ公開する（`local`）
+
+同じLANのPC等から一時的に接続したい場合は、ターミナルで前景実行します。裏では動かさず、そのターミナルを占有します。
+
+```sh
+su -c 'ftpd-tailscale local'
+# IPを明示する場合: su -c 'ftpd-tailscale local 192.168.1.10'
+# --local / --local=192.168.1.10 形式も可
+```
+
+- LAN側IPv4（Wi-Fi／有線／テザリング。モバイル回線と`tailscale0`は除く）の**21のみ**で内部ストレージを公開します。2121（ルート全体）は開きません。
+- 既存のTailscale／localhost待受と設定（`config.conf`）は変更しません。FTP一時停止中でも、明示実行すれば開きます。
+- **Ctrl+C**またはターミナル終了で閉じます。再起動後も残りません。
+- 接続先は実行時に表示される `ftp://<LAN IP>:21/` です。同じLANの相手は匿名で読み書きできるため、公共Wi-Fiでは使わないでください。
 
 ## 4. MediaScan（メディア再スキャン）
 
