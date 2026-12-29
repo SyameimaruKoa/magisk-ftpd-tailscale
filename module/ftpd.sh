@@ -265,7 +265,7 @@ get_status() {
         elif ftpd_alive 21 && ftpd_alive 2121; then
             STATUS="動作中 ($(cat "$RUNDIR/bind.ip"):21,2121)"
         elif ftpd_alive 21 || ftpd_alive 2121; then
-            STATUS='一部動作中 (ポートの競合などを確認)'
+            STATUS='一部動作中 (競合確認)'
         else
             STATUS='停止中 (FTPプロセス終了)'
         fi
@@ -455,7 +455,7 @@ print_status() {
     mkdir -p "$RUNDIR"
     get_mode
     get_status
-    printf 'モジュール: %s\nFTP: %s\nモード: %s\n' "$MODDIR" "$STATUS" "$MODE"
+    printf 'モジュール:\n  %s\nFTP: %s\nモード: %s\n' "$MODDIR" "$STATUS" "$MODE"
     if [ "$MODE" = tailscale ]; then
         echo '21/tcp  -> /storage/emulated/0'
         echo '2121/tcp -> /'
@@ -463,19 +463,20 @@ print_status() {
         echo '127.0.0.1:2121/tcp -> /'
     fi
     if get_local_ip; then
-        printf '一時ローカル公開: ftpd-tailscale local (%s:21、前景実行)\n' "$LOCAL_IP"
+        printf '一時ローカル公開:\n  ftpd-tailscale local\n  (%s:21、前景実行)\n' "$LOCAL_IP"
     fi
     if [ -f "$RUNDIR/scan.pending" ]; then
-        echo '自動MediaScan: 全FTP接続の切断と10秒間の無接続待ち'
+        echo '自動MediaScan: 切断後10秒待ち'
     fi
     if [ -f "$RUNDIR/scan.last" ]; then
-        printf '最終自動MediaScan要求: %s\n' "$(cat "$RUNDIR/scan.last")"
+        printf '最終自動MediaScan完了:\n  %s\n' "$(cat "$RUNDIR/scan.last")"
     fi
 }
 
 flip_pause() {
     if [ -f "$MODDIR/disable" ]; then
-        echo 'モジュールが無効です。管理アプリで有効にして再起動してください。'
+        echo 'モジュールが無効です。'
+        echo '管理アプリで有効化し再起動を。'
         return 1
     fi
     if [ -f "$MODDIR/paused" ]; then
@@ -520,20 +521,22 @@ set_mode() {
 }
 
 # 手動実行および全FTPセッション切断後の自動実行で共用する。
+# scan_volumeは同期実行で、走査が終わるまでcontent callが返らぬ。
+# ゆえに正常応答が返った時点でMediaScanは完了しておる。
 scan_media() {
-    echo '共有ストレージ(external_primary)のMediaScanを要求するのじゃ。'
+    echo 'MediaScan中じゃ…'
     RESULT=$(/system/bin/content call --uri content://media --method scan_volume --arg external_primary 2>&1)
     RESULT_CODE=$?
     if [ "$RESULT_CODE" -ne 0 ]; then
-        printf 'MediaScanの要求に失敗: %s\n' "$RESULT" >&2
+        printf 'MediaScan失敗:\n%s\n' "$RESULT" >&2
         return 1
     fi
     case "$RESULT" in
         'Result: Bundle['*)
-            echo 'MediaScanを要求したぞ。実際の走査はAndroid側で続行されるのじゃ。'
+            echo 'MediaScan完了じゃ。'
             ;;
         *)
-            printf 'MediaProviderから正常な応答がなかった: %s\n' "$RESULT" >&2
+            printf 'MediaScan失敗（異常応答）:\n%s\n' "$RESULT" >&2
             return 1
             ;;
     esac
