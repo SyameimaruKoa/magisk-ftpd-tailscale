@@ -2,6 +2,8 @@
 # Magisk・KernelSU・APatch共通のモジュールインストーラーからsourceされる。
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
+set_perm "$MODPATH/keycheck-arm64" 0 0 0755
+set_perm "$MODPATH/keycheck-arm" 0 0 0755
 set_perm "$MODPATH/ftpd.sh" 0 0 0755
 set_perm "$MODPATH/ftpd-session.sh" 0 0 0755
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
