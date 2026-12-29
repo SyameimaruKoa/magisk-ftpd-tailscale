@@ -10,6 +10,7 @@ show_help() {
 モジュール管理アプリのアクションボタンを押した後、30秒以内に音量キーを押す。
     音量上: FTPのみ一時停止・再開（従来のtoggle）
     音量下: 共有ストレージ(external_primary)のMediaStore再スキャンを要求
+選択で変わった音量は、選択前の値へ戻す。
 
 スキャンは手動実行に加え、全FTPクライアント切断後10秒間の無接続を確認すると自動実行する。
 FTPの状態確認・切替はftpd.sh status/enable/disable/toggleからも実行できる。
@@ -44,6 +45,31 @@ if [ -z "$BBOX" ] || [ ! -x /system/bin/getevent ]; then
     exit 1
 fi
 
+# geteventは観測のみで、キー自体はAndroidへ届いて音量が変わる。
+# 選択前に各ストリームの音量を控え、選択後に元へ戻す。
+# 対象は通話・システム・着信・メディア・アラーム・通知。
+VOL_STREAMS='0 1 2 3 4 5'
+save_volumes() {
+    [ -x /system/bin/cmd ] || return 0
+    for STREAM in $VOL_STREAMS; do
+        VOL=$(/system/bin/cmd media_session volume --stream "$STREAM" --get 2>/dev/null \
+            | "$BBOX" sed -n 's/.*volume is \([0-9][0-9]*\).*/\1/p')
+        eval "SAVED_VOL_$STREAM=\$VOL"
+    done
+}
+restore_volumes() {
+    [ -x /system/bin/cmd ] || return 0
+    for STREAM in $VOL_STREAMS; do
+        eval "VOL=\$SAVED_VOL_$STREAM"
+        case "$VOL" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        /system/bin/cmd media_session volume --stream "$STREAM" --set "$VOL" >/dev/null 2>&1
+    done
+}
+
+save_volumes
+
 echo '音量上: FTPの一時停止・再開'
 echo '音量下: 共有ストレージのMediaScan'
 echo '30秒以内に選択するのじゃ。'
@@ -54,10 +80,15 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     EVENT=$( ("$BBOX" timeout 1 /system/bin/getevent -qlc 1) 2>/dev/null )
     case "$EVENT" in
         *KEY_VOLUMEUP*DOWN*)
+            restore_volumes
+            # 長押しのリピートで再度変わる分も戻す。
+            (sleep 1; restore_volumes) &
             "$MODDIR/ftpd.sh" toggle
             exit $?
             ;;
         *KEY_VOLUMEDOWN*DOWN*)
+            restore_volumes
+            (sleep 1; restore_volumes) &
             "$MODDIR/ftpd.sh" scan
             exit $?
             ;;

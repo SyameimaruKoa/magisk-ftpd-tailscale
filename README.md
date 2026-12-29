@@ -102,6 +102,7 @@ su -c '/data/adb/ap/bin/apd module install /data/local/tmp/FTPD-Tailscale.zip'
 - **アクションボタン（FTP一時停止 / MediaScan）**: 対応する管理アプリでアクションボタンを押すと、**30秒間**音量キーの入力を待ち受けます。
   - **音量上**: FTPのみ一時停止・再開（状態は再起動後も維持されます）
   - **音量下**: 共有ストレージ（`external_primary`）のMediaScanを手動実行
+  - 選択で変わった音量は、選択前の値へ自動で戻します。
 
 ### CLIからの操作
 
