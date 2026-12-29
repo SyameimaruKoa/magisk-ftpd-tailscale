@@ -40,7 +40,7 @@ for CANDIDATE in /data/adb/magisk/busybox /data/adb/ksu/bin/busybox /data/adb/ap
     fi
 done
 if [ -z "$BBOX" ] || [ ! -x /system/bin/getevent ]; then
-    echo '音量キーの検出に必要なBusyBoxまたはgeteventが見つからぬ。' >&2
+    echo 'BusyBoxかgeteventが見つからぬ。' >&2
     exit 1
 fi
 
@@ -51,7 +51,7 @@ echo '30秒以内に選択するのじゃ。'
 DEADLINE=$(($(date +%s) + 30))
 while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     # 監視はアクション操作中のみ。-c 1でイベントごとに確実に終了させる。
-    EVENT=$("$BBOX" timeout 1 /system/bin/getevent -qlc 1 2>/dev/null)
+    EVENT=$( ("$BBOX" timeout 1 /system/bin/getevent -qlc 1) 2>/dev/null )
     case "$EVENT" in
         *KEY_VOLUMEUP*DOWN*)
             "$MODDIR/ftpd.sh" toggle
@@ -64,5 +64,5 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     esac
 done
 
-echo '時間切れ: 何も変更せず終了したのじゃ。'
+echo '時間切れじゃ。変更なし。'
 exit 1

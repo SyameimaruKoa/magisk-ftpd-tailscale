@@ -1,6 +1,6 @@
 id=ftpd-tailscale
 name=FTPD Tailscale
-version=v1.4.0
-versionCode=5
+version=v1.4.1
+versionCode=6
 author=SyameimaruKoa
 description=[FTP: 起動待ち] FTP (Tailscale/localhost、21: 内部ストレージ / 2121: ルート)。コマンド: ftpd-tailscale。アクション: 音量上でFTP切替、音量下でMediaScan。
